@@ -25,3 +25,10 @@ _ide_helper.php
 Homestead.json
 Homestead.yaml
 Thumbs.db
+
+# Local backups and debugging files
+*.bak
+debug_files.zip
+test-costa.php
+test-tls12.php
+website_design_backup_*/

@@ -1,0 +1,150 @@
+<?php
+
+namespace App\Http\Controllers;
+
+use App\Models\Business;
+use App\Models\Website;
+use App\Models\WebsiteSection;
+use App\Services\GeminiService;
+use Exception;
+use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Auth;
+
+class WebsiteController extends Controller
+{
+    protected GeminiService $geminiService;
+
+    public function __construct(GeminiService $geminiService)
+    {
+        $this->geminiService = $geminiService;
+    }
+
+    public function generateView(Business $business)
+    {
+        $this->authorizeOwner($business);
+
+        $business->load(['facts', 'sources', 'website.sections']);
+
+        $verifiedFacts = $business->verifiedFacts;
+        $conflictingFacts = $business->conflictingFacts;
+        $images = $business->sources->where('type', 'image');
+
+        $canGenerate = $verifiedFacts->count() > 0 && $conflictingFacts->count() === 0;
+
+        return view('websites.generate', compact(
+            'business',
+            'verifiedFacts',
+            'conflictingFacts',
+            'images',
+            'canGenerate'
+        ));
+    }
+
+    public function generate(Request $request, Business $business)
+    {
+        $this->authorizeOwner($business);
+
+        $verifiedFacts = $business->verifiedFacts;
+        if ($verifiedFacts->isEmpty()) {
+            return back()->with('error', 'Cannot generate website without at least one verified business fact. Please review and verify facts first.');
+        }
+
+        if ($business->hasConflicts()) {
+            return redirect()->route('businesses.facts.conflicts', $business)
+                ->with('error', 'Please resolve all conflicting information before generating the website.');
+        }
+
+        $validated = $request->validate([
+            'theme' => ['nullable', 'string', 'in:corporate_clean,warm_artisan,modern_dark,vibrant_retail'],
+            'primary_color' => ['nullable', 'string', 'regex:/^#[a-fA-F0-9]{6}$/'],
+            'font_family' => ['nullable', 'string', 'in:sans,serif,mono'],
+        ]);
+
+        try {
+            $result = $this->geminiService->generateWebsite($business, $verifiedFacts);
+
+            $website = Website::updateOrCreate(
+                ['business_id' => $business->id],
+                [
+                    'theme' => $validated['theme'] ?? $result['theme'] ?? 'corporate_clean',
+                    'primary_color' => $validated['primary_color'] ?? $result['primary_color'] ?? '#2563eb',
+                    'font_family' => $validated['font_family'] ?? $result['font_family'] ?? 'sans',
+                    'status' => 'generated',
+                    'clarification_questions' => $result['clarification_questions'] ?? [],
+                ]
+            );
+
+            // Rebuild sections
+            $website->sections()->delete();
+
+            if (!empty($result['sections']) && is_array($result['sections'])) {
+                foreach ($result['sections'] as $index => $secData) {
+                    WebsiteSection::create([
+                        'website_id' => $website->id,
+                        'section_type' => $secData['section_type'] ?? 'hero',
+                        'order_index' => $secData['order_index'] ?? ($index + 1),
+                        'is_visible' => true,
+                        'title' => $secData['title'] ?? null,
+                        'subtitle' => $secData['subtitle'] ?? null,
+                        'content' => $secData['content'] ?? [],
+                    ]);
+                }
+            }
+
+            $business->update(['status' => 'generated']);
+
+            return redirect()->route('businesses.website.editor', $business)
+                ->with('success', 'Website generated successfully using verified business facts!');
+        } catch (Exception $e) {
+            return back()->with('error', 'Website generation encountered an error: ' . $e->getMessage());
+        }
+    }
+
+    public function editor(Business $business)
+    {
+        $this->authorizeOwner($business);
+
+        $website = $business->website()->with(['sections', 'publication'])->first();
+        if (!$website) {
+            return redirect()->route('businesses.website.generateView', $business)
+                ->with('notice', 'Please generate your website first.');
+        }
+
+        return view('websites.editor', compact('business', 'website'));
+    }
+
+    public function preview(Business $business)
+    {
+        $this->authorizeOwner($business);
+
+        $website = $business->website()->with(['sections' => function ($q) {
+            $q->where('is_visible', true)->orderBy('order_index');
+        }])->firstOrFail();
+
+        return view('websites.preview', compact('business', 'website'));
+    }
+
+    public function updateTheme(Request $request, Business $business)
+    {
+        $this->authorizeOwner($business);
+
+        $website = $business->website()->firstOrFail();
+
+        $validated = $request->validate([
+            'theme' => ['required', 'string', 'in:corporate_clean,warm_artisan,modern_dark,vibrant_retail'],
+            'primary_color' => ['required', 'string', 'regex:/^#[a-fA-F0-9]{6}$/'],
+            'font_family' => ['required', 'string', 'in:sans,serif,mono'],
+        ]);
+
+        $website->update($validated);
+
+        return back()->with('success', 'Theme settings updated.');
+    }
+
+    protected function authorizeOwner(Business $business): void
+    {
+        if ($business->user_id !== Auth::id()) {
+            abort(403);
+        }
+    }
+}

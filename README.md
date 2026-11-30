@@ -198,3 +198,6 @@ All tests execute against an in-memory SQLite database (`:memory:`) and use `Htt
    npm run build
    ```
 5. Ensure public storage directory is accessible via web server and set proper write permissions on `storage/` and `bootstrap/cache/`.
+
+## Demo Video Link
+https://drive.google.com/file/d/11q6L5QKqu852DPw2XtAR8iFYD0nbfxZA/view?usp=sharing
